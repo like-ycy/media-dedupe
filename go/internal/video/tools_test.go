@@ -18,10 +18,10 @@ func TestResolveToolPrefersOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ConfigureTools(dir, "")
+	ConfigureTools(bin, "")
 	defer ConfigureTools("", "")
 
-	got := resolveTool("ffmpeg", dir)
+	got := resolveTool("ffmpeg", bin)
 	if got != bin {
 		t.Fatalf("resolveTool = %q, want %q", got, bin)
 	}
@@ -43,8 +43,17 @@ func TestExpandPathHome(t *testing.T) {
 	}
 }
 
-func TestCommonToolDirsNonEmpty(t *testing.T) {
-	if len(commonToolDirs()) == 0 {
-		t.Fatal("commonToolDirs should not be empty")
+func TestConfiguredMissingToolDoesNotUsePATH(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, exeName("ffmpeg"))
+	if err := os.WriteFile(bin, []byte("x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got := resolveTool("ffmpeg", filepath.Join(dir, "missing")); got != "" {
+		t.Fatalf("unexpected fallback: %s", got)
+	}
+	if got := resolveTool("ffmpeg", ""); got != bin {
+		t.Fatalf("PATH result: %s", got)
 	}
 }

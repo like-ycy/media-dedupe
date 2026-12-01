@@ -1,0 +1,11 @@
+{
+  "project": "media-dedupe",
+  "repo": "like-ycy/media-dedupe",
+  "slug": "media-dedupe",
+  "product": "media-dedupe",
+  "exe": "media-dedupe",
+  "wrapped": false,
+  "minApp": "0.10.0",
+  "components": {},
+  "publicKey": "DN180ggvTRh54v8XTr67qUfgrwcmUrTZ2GF2ux3jmpw="
+}

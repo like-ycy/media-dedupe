@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -14,10 +15,19 @@ import (
 
 	"media-dedupe/frontend"
 	"media-dedupe/internal/appapi"
+	"media-dedupe/internal/updatecore"
+	"media-dedupe/internal/version"
 )
 
 // Run boots the Wails desktop app.
 func Run() {
+	if updatecore.RunHelper() {
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println(version.Version)
+		return
+	}
 	app := appapi.NewApp()
 
 	assets, err := frontend.FS()
@@ -62,7 +72,7 @@ func Run() {
 			appCtx = ctx
 			app.Startup(ctx)
 		},
-		Bind: []any{app},
+		Bind: []any{app, app.Updates},
 		OnShutdown: func(ctx context.Context) {
 			app.CleanupUpdater()
 			_ = srv.Close()
