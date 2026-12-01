@@ -6,7 +6,7 @@ const workspace=path.dirname(source);
 const repos=['media-dedupe','video_cut','video_library','grabber'];
 const common=fs.readdirSync(path.join(source,'go/internal/updatecore')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')).map(n=>'go/internal/updatecore/'+n);
 common.push('tools/update-ui/update-center.js','tools/verify-update-core.mjs','tools/publish-updates.mjs');
-const files=Object.fromEntries(common.map(file=>[file,crypto.createHash('sha256').update(fs.readFileSync(path.join(source,file))).digest('hex')]));
+const files=Object.fromEntries(common.map(file=>[file,crypto.createHash('sha256').update(fs.readFileSync(path.join(source,file),'utf8').replace(/\r\n/g,'\n')).digest('hex')]));
 const revision=crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex');
 for(const repo of repos){const dest=path.join(workspace,repo);for(const file of common){if(repo!=='media-dedupe'){fs.mkdirSync(path.dirname(path.join(dest,file)),{recursive:true});fs.copyFileSync(path.join(source,file),path.join(dest,file))}}
  const ui=repo==='grabber'?'go/frontend/dist/update-center.js':'go/frontend/public/update-center.js';fs.mkdirSync(path.dirname(path.join(dest,ui)),{recursive:true});fs.copyFileSync(path.join(source,'tools/update-ui/update-center.js'),path.join(dest,ui));
