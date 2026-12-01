@@ -516,13 +516,6 @@ func (a *App) GetSettings() (SettingsDTO, error) {
 }
 
 func (a *App) SaveSettings(dto SettingsDTO) error {
-	for name, p := range map[string]string{"ffmpeg": dto.FFmpegPath, "ffprobe": dto.FFprobePath} {
-		if p != "" {
-			if _, err := updatecore.ResolveTool(name, p); err != nil {
-				return err
-			}
-		}
-	}
 	st := project.Settings{
 		DefaultThreshold:        dto.DefaultThreshold,
 		DefaultIncludeVideos:    dto.DefaultIncludeVideos,

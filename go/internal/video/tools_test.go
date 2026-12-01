@@ -43,15 +43,15 @@ func TestExpandPathHome(t *testing.T) {
 	}
 }
 
-func TestConfiguredMissingToolDoesNotUsePATH(t *testing.T) {
+func TestConfiguredMissingToolFallsBackToPATH(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, exeName("ffmpeg"))
 	if err := os.WriteFile(bin, []byte("x"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if got := resolveTool("ffmpeg", filepath.Join(dir, "missing")); got != "" {
-		t.Fatalf("unexpected fallback: %s", got)
+	if got := resolveTool("ffmpeg", filepath.Join(dir, "missing")); got != bin {
+		t.Fatalf("失效配置应回退到 PATH，得到 %s", got)
 	}
 	if got := resolveTool("ffmpeg", ""); got != bin {
 		t.Fatalf("PATH result: %s", got)

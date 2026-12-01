@@ -9,7 +9,6 @@ import (
 	"media-dedupe/internal/config"
 	"media-dedupe/internal/updatecore"
 	"media-dedupe/internal/version"
-	"media-dedupe/internal/video"
 )
 
 func (a *App) initUpdates() {
@@ -31,27 +30,7 @@ func (a *App) initUpdates() {
 			a.updateReserved = true
 			return func() { a.mu.Lock(); a.updateReserved = false; a.mu.Unlock() }, nil
 		},
-		Quit: func() { wr.Quit(a.ctx) }, PickFile: func() (string, error) {
-			return wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{Title: "选择可执行文件"})
-		}, ToolNames: []string{"ffmpeg", "ffprobe"}, ReadTools: func() map[string]string {
-			if a.store == nil {
-				return nil
-			}
-			s, _ := a.store.LoadSettings()
-			return map[string]string{"ffmpeg": s.FFmpegPath, "ffprobe": s.FFprobePath}
-		}, SaveTools: func(values map[string]string) error {
-			s, err := a.store.LoadSettings()
-			if err != nil {
-				return err
-			}
-			s.FFmpegPath = values["ffmpeg"]
-			s.FFprobePath = values["ffprobe"]
-			if err = a.store.SaveSettings(s); err != nil {
-				return err
-			}
-			video.ConfigureTools(s.FFmpegPath, s.FFprobePath)
-			return nil
-		},
+		Quit: func() { wr.Quit(a.ctx) },
 	})
 	if recoveryErr != nil {
 		a.Updates.ReportRecoveryError(recoveryErr.Error())
