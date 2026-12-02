@@ -617,6 +617,7 @@ func fuseExactGroups(similar, exact []model.ReportGroup, reps map[int64]int64, g
 			})
 		}
 		for i := range items {
+			_, present := baseAction[items[i].FileID]
 			action := baseAction[items[i].FileID]
 			if rep := reps[items[i].FileID]; rep != 0 {
 				// A copy inherits its representative's verdict: a certain
@@ -624,22 +625,25 @@ func fuseExactGroups(similar, exact []model.ReportGroup, reps map[int64]int64, g
 				// needs review keeps asking for it.
 				action = baseAction[rep]
 			}
-			// Only one file is kept; its byte-identical copies are certain
-			// cleanup rather than a second "keep".
-			if action == model.ActionKeep && items[i].FileID != winner {
+			switch {
+			case items[i].FileID == winner:
+				// The recommended member keeps the verdict of its class.
+			case items[i].FileID == g.RecommendedFileID && winner != g.RecommendedFileID:
+				// The recommendation moved to another byte-identical member of
+				// the same class; this one is a confirmed copy of the file that
+				// stays, whatever verdict it inherited against other editions.
 				action = model.ActionCleanup
-			}
-			if g.GroupType.IsText() {
-				// Exact siblings remain confirmed duplicates even when their
-				// representative needs review against another edition.
-				if _, existed := baseAction[items[i].FileID]; !existed {
-					action = model.ActionCleanup
-				}
-				if items[i].FileID == winner {
-					action = baseAction[g.RecommendedFileID]
-				} else if items[i].FileID == g.RecommendedFileID && winner != g.RecommendedFileID {
-					action = model.ActionCleanup
-				}
+			case !present:
+				// Members absorbed from an exact group are byte-identical to a
+				// file that stays in this group, so they are confirmed copies
+				// even when their representative needs review against another
+				// edition. Leaving them as review would disable every batch
+				// candidate path for the whole group.
+				action = model.ActionCleanup
+			case action == model.ActionKeep:
+				// Only one file is kept; its byte-identical copies are certain
+				// cleanup rather than a second "keep".
+				action = model.ActionCleanup
 			}
 			items[i].Action = action
 			if _, merged := mergedReps[items[i].FileID]; merged {

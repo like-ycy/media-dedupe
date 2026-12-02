@@ -80,23 +80,32 @@ func TestReviewFusedGroupDeleteRetainsOneFile(t *testing.T) {
 	if _, err := app.DeleteFiles(DeleteRequestDTO{ProjectID: p.ID, GroupIDs: []int64{g.GroupID}, Paths: all, Mode: "permanent"}); err == nil {
 		t.Fatal("deleting every member should fail")
 	}
-	// Equal-quality visual matches require explicit review. Group-only deletion
-	// must not silently promote them into cleanup candidates.
-	if paths, _, err := app.expandCandidatePaths(p.ID, []int64{g.GroupID}); err != nil || len(paths) != 0 {
-		t.Fatalf("review items auto-selected: %v %v", paths, err)
+	// Equal-quality visual matches stay under review, but a byte-identical copy
+	// is a confirmed duplicate of a file that stays: it must remain an actionable
+	// candidate so the group is not left with nothing to bulk delete.
+	paths, _, err := app.expandCandidatePaths(p.ID, []int64{g.GroupID})
+	if err != nil || len(paths) != 1 || filepath.Base(paths[0]) != "copy.jpeg" {
+		t.Fatalf("expected only the byte-identical copy as candidate: %v %v", paths, err)
 	}
-	var selected []string
-	for _, path := range all {
-		if path != keep {
-			selected = append(selected, path)
-		}
-	}
-	deleted, err := app.DeleteFiles(DeleteRequestDTO{ProjectID: p.ID, GroupIDs: []int64{g.GroupID}, Paths: selected, Mode: "permanent"})
+	groupDeleted, err := app.DeleteFiles(DeleteRequestDTO{ProjectID: p.ID, GroupIDs: []int64{g.GroupID}, Mode: "permanent"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deleted.Succeeded) != 2 || len(deleted.Failed) != 0 {
-		t.Fatalf("delete: %+v", deleted)
+	if len(groupDeleted.Succeeded) != 1 || len(groupDeleted.Failed) != 0 {
+		t.Fatalf("group delete: %+v", groupDeleted)
+	}
+	// Both files that still need review are untouched by the group delete.
+	for _, name := range []string{"a.jpg", "similar.jpg"} {
+		if _, err := os.Stat(filepath.Join(mediaDir, name)); err != nil {
+			t.Fatalf("%s was deleted: %v", name, err)
+		}
+	}
+	deleted, err := app.DeleteFiles(DeleteRequestDTO{ProjectID: p.ID, GroupIDs: []int64{g.GroupID}, Paths: []string{filepath.Join(mediaDir, "a.jpg")}, Mode: "permanent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted.Succeeded) != 1 || len(deleted.Failed) != 0 {
+		t.Fatalf("manual delete: %+v", deleted)
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("recommendation was deleted: %v", err)

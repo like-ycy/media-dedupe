@@ -120,6 +120,91 @@ func TestFuseExactGroupsMergesSiblings(t *testing.T) {
 	}
 }
 
+// TestFuseExactGroupsKeepsCopiesDeletableWhenRepresentativeNeedsReview: when a
+// similarity group's quality scores tie, every member is review_required. The
+// byte-identical copy absorbed from an exact group is still a certain duplicate
+// of a file that stays, so it must remain a cleanup candidate; otherwise the
+// whole fused group loses its auto-selected and bulk-deletable files.
+func TestFuseExactGroupsKeepsCopiesDeletableWhenRepresentativeNeedsReview(t *testing.T) {
+	exact := []model.ReportGroup{{
+		GroupType:         model.GroupExact,
+		Confidence:        1,
+		RecommendedFileID: 1,
+		Items: []model.ReportItem{
+			{FileID: 1, Path: "/a", Action: model.ActionReview, QualityScore: 0.2638},
+			{FileID: 2, Path: "/a-copy", Action: model.ActionReview, QualityScore: 0.2638},
+		},
+	}}
+	similar := []model.ReportGroup{{
+		GroupType:         model.GroupSimilarImage,
+		Confidence:        0.96875,
+		RecommendedFileID: 1,
+		Items: []model.ReportItem{
+			{FileID: 1, Path: "/a", Action: model.ActionReview, Similarity: 1, QualityScore: 0.2638},
+			{FileID: 3, Path: "/b", Action: model.ActionReview, Similarity: 0.96875, QualityScore: 0.26376},
+		},
+	}}
+	reps := map[int64]int64{1: 1, 2: 1}
+	groupOfRep := map[int64]int{1: 0}
+
+	fused, _ := fuseExactGroups(similar, exact, reps, groupOfRep)
+	if len(fused) != 1 {
+		t.Fatalf("expected one fused group, got %+v", fused)
+	}
+	actions := map[int64]model.Action{}
+	for _, item := range fused[0].Items {
+		actions[item.FileID] = item.Action
+	}
+	if actions[2] != model.ActionCleanup {
+		t.Fatalf("byte-identical copy must stay deletable, got %s", actions[2])
+	}
+	if actions[1] != model.ActionReview || actions[3] != model.ActionReview {
+		t.Fatalf("members under review must keep their verdict: %v", actions)
+	}
+}
+
+// TestFuseExactGroupsCleansOldRecommendationAfterRemap: when the recommendation
+// moves from the comparison representative to another member of the same exact
+// class, the old recommendation is a byte-identical copy of the file that now
+// stays and must stay deletable even though both verdicts are review.
+func TestFuseExactGroupsCleansOldRecommendationAfterRemap(t *testing.T) {
+	exact := []model.ReportGroup{{
+		GroupType:         model.GroupExact,
+		Confidence:        1,
+		RecommendedFileID: 4,
+		Items: []model.ReportItem{
+			{FileID: 1, Path: "/rep", Action: model.ActionReview, QualityScore: 0.5},
+			{FileID: 4, Path: "/recommended", Action: model.ActionReview, QualityScore: 0.5},
+		},
+	}}
+	similar := []model.ReportGroup{{
+		GroupType:         model.GroupSimilarImage,
+		Confidence:        0.97,
+		RecommendedFileID: 1,
+		Items: []model.ReportItem{
+			{FileID: 1, Path: "/rep", Action: model.ActionReview, Similarity: 1, QualityScore: 0.5},
+			{FileID: 9, Path: "/other", Action: model.ActionReview, Similarity: 0.97, QualityScore: 0.5},
+		},
+	}}
+	reps := map[int64]int64{1: 1, 4: 1}
+	groupOfRep := map[int64]int{1: 0}
+
+	fused, _ := fuseExactGroups(similar, exact, reps, groupOfRep)
+	if len(fused) != 1 || fused[0].RecommendedFileID != 4 {
+		t.Fatalf("remap: %+v", fused)
+	}
+	actions := map[int64]model.Action{}
+	for _, item := range fused[0].Items {
+		actions[item.FileID] = item.Action
+	}
+	if actions[1] != model.ActionCleanup {
+		t.Fatalf("old recommendation must stay deletable, got %s", actions[1])
+	}
+	if actions[9] != model.ActionReview {
+		t.Fatalf("unrelated review member must keep its verdict, got %s", actions[9])
+	}
+}
+
 // TestFuseExactGroupsKeepsTextRecommendation covers the text ranking rule:
 // content-similar text files recommend the largest one, and their quality score
 // is capped, so rescoring the fused group by quality would swap the
