@@ -31,6 +31,11 @@ func (a *App) initUpdates() {
 			return func() { a.mu.Lock(); a.updateReserved = false; a.mu.Unlock() }, nil
 		},
 		Quit: func() { wr.Quit(a.ctx) },
+		Notify: func(title, message string) {
+			if a.ctx != nil {
+				_, _ = wr.MessageDialog(a.ctx, wr.MessageDialogOptions{Type: wr.WarningDialog, Title: title, Message: message})
+			}
+		},
 	})
 	if recoveryErr != nil {
 		a.Updates.ReportRecoveryError(recoveryErr.Error())
