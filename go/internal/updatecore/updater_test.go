@@ -133,6 +133,10 @@ func TestComponentDownloadApplyAndWrongDigest(t *testing.T) {
 	if itemState(s, "scraper") != "ready" {
 		t.Fatalf("%+v", s.GetState())
 	}
+	stage := s.plans["scraper"].Stage
+	if filepath.Dir(stage) != filepath.Clean(os.TempDir()) || under(root, stage) {
+		t.Fatalf("download staged at %q, expected system temp", stage)
+	}
 	before, _ := os.ReadFile(old)
 	if !bytes.Contains(before, []byte("1.0.0")) {
 		t.Fatal("download changed active files")
@@ -143,6 +147,9 @@ func TestComponentDownloadApplyAndWrongDigest(t *testing.T) {
 	waitIdle(t, s)
 	if itemState(s, "scraper") != "installed" {
 		t.Fatalf("%+v", s.GetState())
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatalf("download directory still present: %v", err)
 	}
 	after, _ := os.ReadFile(old)
 	if !bytes.Contains(after, []byte("2.0.0")) {
@@ -245,6 +252,62 @@ func TestFrozenScraperVersionIgnoresStderr(t *testing.T) {
 	}
 }
 
+func TestScraperUpdateUsesActiveExecutableVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	exe := filepath.Join(t.TempDir(), "scraper")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho '{\"v\":1,\"scraper\":\"0.9.1\"}'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []Local{
+		{Path: exe, Source: "config"},
+		{Path: exe, Source: "应用管理", Managed: true, Version: "0.9.2"},
+	} {
+		t.Run(local.Source, func(t *testing.T) {
+			s := New(Options{Version: "0.10.5", DataDir: t.TempDir(),
+				Components: []Component{{ID: "scraper", Protocol: 1, VersionArgs: []string{"version"}}},
+				Locate:     func(string) Local { return local },
+			})
+			s.index.Components = map[string][]Release{"scraper": {{Version: "0.9.2", Protocol: 1,
+				Assets: map[string]Asset{runtime.GOOS + "/" + runtime.GOARCH: {}},
+			}}}
+			s.refreshItems()
+			item := s.items["scraper"]
+			if item.Current != "0.9.1" || item.Latest != "0.9.2" || item.State != "available" || item.ManualOnly != (local.Source == "config") {
+				t.Fatalf("unexpected update: %+v", item)
+			}
+		})
+	}
+}
+
+func TestConfirmRestartChecksOnlyUpdatedComponents(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Options{DataDir: dir, Components: []Component{{ID: "scraper", Protocol: 1}}})
+	t.Setenv("MEDIA_UPDATE_CONFIRM", dir)
+	app := filepath.Join(dir, "app")
+	component := filepath.Join(dir, "scraper")
+	tx := transaction{Dir: dir, App: app, Ops: []operation{{Target: app}, {Target: component}},
+		Records: map[string]receipt{"scraper": {Path: filepath.Join(component, "missing"), Version: "0.9.2"}}}
+	journal := filepath.Join(dir, "transaction.json")
+	if err := atomicJSON(journal, tx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ConfirmReady(); ok || err == nil {
+		t.Fatal("accepted a missing updated component")
+	}
+	tx.Ops = tx.Ops[:1]
+	if err := atomicJSON(journal, tx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ConfirmReady(); !ok || err != nil {
+		t.Fatal("stale receipt blocked an app-only restart", err)
+	}
+	if ok, err := s.ConfirmReady(); ok || err != nil {
+		t.Fatal("restart confirmation repeated", err)
+	}
+}
+
 func TestMain(m *testing.M) {
 	if RunHelper() {
 		os.Exit(0)
@@ -273,13 +336,18 @@ func TestNativeHelperSwapAndLaunchRollback(t *testing.T) {
 			}
 			target := filepath.Join(dir, executableName("application"))
 			os.WriteFile(target, []byte("original application"), 0755)
-			next := filepath.Join(dir, executableName("new"))
+			stage, e := os.MkdirTemp("", stagePrefix)
+			if e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(func() { os.RemoveAll(stage) })
+			next := filepath.Join(stage, executableName("new"))
 			if fail {
 				os.WriteFile(next, []byte("invalid executable"), 0755)
 			} else if e := copyFile(self, next); e != nil {
 				t.Fatal(e)
 			}
-			tx := transaction{Dir: dir, PID: 1073741824, App: target, AppBinary: target, Phase: "prepared", Records: map[string]receipt{}, OldRecords: map[string]receipt{}, Ops: []operation{{Target: target, New: next, Backup: target + ".backup", HadOld: true}}}
+			tx := transaction{Dir: dir, PID: 1073741824, App: target, AppBinary: target, Phase: "prepared", Records: map[string]receipt{}, OldRecords: map[string]receipt{}, Ops: []operation{{Target: target, New: next, Backup: target + ".backup", HadOld: true, Stage: stage}}}
 			journal := filepath.Join(dir, "transaction.json")
 			if e := atomicJSON(journal, tx); e != nil {
 				t.Fatal(e)
@@ -301,6 +369,9 @@ func TestNativeHelperSwapAndLaunchRollback(t *testing.T) {
 			}
 			if _, e := os.Stat(journal); !os.IsNotExist(e) {
 				t.Fatal("transaction was not completed", e)
+			}
+			if _, e := os.Stat(stage); !os.IsNotExist(e) {
+				t.Fatal("helper left its download directory behind", e)
 			}
 		})
 	}
