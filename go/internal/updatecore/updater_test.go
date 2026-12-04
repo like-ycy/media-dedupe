@@ -137,6 +137,9 @@ func TestComponentDownloadApplyAndWrongDigest(t *testing.T) {
 	if filepath.Dir(stage) != filepath.Clean(os.TempDir()) || under(root, stage) {
 		t.Fatalf("download staged at %q, expected system temp", stage)
 	}
+	if _, err := os.Lstat(filepath.Join(stage, "package.zip")); !os.IsNotExist(err) {
+		t.Fatalf("verified and extracted ZIP still on disk: %v", err)
+	}
 	before, _ := os.ReadFile(old)
 	if !bytes.Contains(before, []byte("1.0.0")) {
 		t.Fatal("download changed active files")
@@ -237,6 +240,151 @@ func TestCancelDownloadKeepsCurrentFiles(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancel did not stop request")
+	}
+}
+
+func TestLegacyHelperHandoffCleansConsumedStage(t *testing.T) {
+	for _, root := range []string{"app.exe", "Product/app.exe", "Product/Product.app"} {
+		t.Run(root, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := t.TempDir()
+			stage := filepath.Join(parent, ".update-stage-3005793932")
+			payload := filepath.Join(stage, filepath.FromSlash(root))
+			if err := os.MkdirAll(filepath.Dir(payload), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(stage, "package.zip"), []byte("old helper download"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(parent, filepath.Base(payload))
+			if err := os.WriteFile(target, []byte("updated program"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			// Journal in the format written by the released old helper.
+			if err := atomicJSON(filepath.Join(dir, "transaction.json"), map[string]any{
+				"Dir": dir, "Phase": "applying", "App": target,
+				"Ops": []map[string]string{{"Target": target, "New": payload}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Options{DataDir: dir})
+			t.Setenv("MEDIA_UPDATE_CONFIRM", dir)
+			if ok, err := s.ConfirmReady(); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if _, err := os.Stat(stage); !os.IsNotExist(err) {
+				t.Fatal("old download directory survived confirmation", err)
+			}
+			if b, err := os.ReadFile(target); err != nil || string(b) != "updated program" {
+				t.Fatal("updated program changed", err)
+			}
+		})
+	}
+}
+
+func TestStartupCleansOnlyCompletedLegacyDownloads(t *testing.T) {
+	parent := t.TempDir()
+	dir := t.TempDir()
+	bin := filepath.Join(parent, "scraper", "scraper")
+	payload := archiveFixture(t, map[string]string{"scraper/scraper": "fixture"})
+	digest := sha256.Sum256(payload)
+	asset := Asset{Root: "scraper", Binary: "scraper/scraper", Size: int64(len(payload)), SHA256: hex.EncodeToString(digest[:]), URL: "https://example.org/package"}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	index := Index{Schema: 1, Sequence: 1, Project: "test", Components: map[string][]Release{"scraper": {{
+		Version: "1.0.0", Assets: map[string]Asset{runtime.GOOS + "/" + runtime.GOARCH: asset},
+	}}}}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), signed(t, index, priv), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stages := []string{".update-stage-3005793932", ".update-stage-2", ".update-stage-3", ".update-stage-4", ".update-stage-5", ".update-stage-notes"}
+	for i, name := range stages {
+		path := filepath.Join(parent, name)
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		b := payload
+		if i == 1 { // unrelated archive of the same length
+			b = bytes.Repeat([]byte("x"), len(payload))
+		}
+		archive := filepath.Join(path, "package.zip")
+		if err := os.WriteFile(archive, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if i != 4 {
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(archive, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Mkdir(filepath.Join(parent, stages[2], "scraper"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, stages[3], "notes"), []byte("user data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Project: "test", DataDir: dir, PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Components: []Component{{ID: "scraper", Binary: "scraper"}}, Locate: func(string) Local { return Local{Path: bin, Managed: true} }})
+	// Cleanup uses the cached signed catalog without contacting a server.
+	if !s.cleanLegacyDownloads() {
+		t.Fatal("recent orphan was not scheduled for a later check")
+	}
+	for i, name := range stages {
+		_, err := os.Stat(filepath.Join(parent, name, "package.zip"))
+		if i == 0 && !os.IsNotExist(err) || i != 0 && err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(parent, stages[0])); !os.IsNotExist(err) {
+		t.Fatal("empty stage survived", err)
+	}
+	recent := filepath.Join(parent, stages[4], "package.zip")
+	expired := time.Now().Add(-legacyDownloadTimeout - time.Second)
+	if err := os.Chtimes(recent, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	s.cleanLegacyDownloads()
+	if _, err := os.Stat(filepath.Dir(recent)); !os.IsNotExist(err) {
+		t.Fatal("expired download was not cleaned on retry", err)
+	}
+}
+
+func TestLegacyStageDoesNotFollowLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks may require elevated privileges")
+	}
+	parent := t.TempDir()
+	outside := t.TempDir()
+	archive := filepath.Join(outside, "package.zip")
+	if err := os.WriteFile(archive, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(parent, ".update-stage-3005793932")
+	if err := os.Symlink(outside, stage); err != nil {
+		t.Fatal(err)
+	}
+	op := operation{Target: filepath.Join(parent, "app.exe"), New: filepath.Join(stage, "app.exe")}
+	if err := cleanLegacyOperation(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(stage); err != nil {
+		t.Fatal("stage link was removed", err)
+	}
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(stage, "package.zip")
+	if err := os.Symlink(archive, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanLegacyOperation(op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Readlink(link); err != nil {
+		t.Fatal("archive link was removed", err)
+	}
+	if b, err := os.ReadFile(archive); err != nil || string(b) != "keep" {
+		t.Fatal("external data changed", err)
 	}
 }
 
