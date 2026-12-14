@@ -1,12 +1,14 @@
 import * as React from "react"
-import { Check, ChevronLeft, FolderOpen, Loader2, Moon, Monitor, Plus, RefreshCw, Search, Settings, Sun, Trash2, Upload, X, Zap } from "lucide-react"
+import { Check, ChevronLeft, FolderOpen, Loader2, RefreshCw, Trash2, Upload, X, Zap } from "lucide-react"
 import { api, runtime, type AppInfo, type DeleteResult, type Group, type GroupDetail, type Item, type Project, type ScanEvent, type ScanError, type ScanStatus, type Settings as AppSettings, type ThemePreference, type View } from "./api"
 import { Badge, Button, Card, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Progress, Switch } from "xwang-ui"
+import Shell from "./components/Shell"
+import Projects from "./pages/Projects"
+import { bytes } from "./format"
 
 const stages = [{ key: "discover", label: "发现文件" }, { key: "exact", label: "精确哈希 (SHA-256)" }, { key: "image", label: "图片感知哈希 (pHash)" }, { key: "video", label: "视频抽帧 (FFmpeg)" }, { key: "text", label: "TXT 文本与书名分析" }, { key: "match", label: "分组匹配" }]
 const typeLabel = (value: string) => ({ exact: "精确重复", similar_image: "视觉近似图片", similar_video: "视觉近似视频", similar_text: "TXT 正文近似（待核对）", text_equal: "TXT 文本一致", text_contained: "TXT 内容覆盖（待核对）", text_name: "TXT 书名关联（待核对）" }[value] || value)
 const statusLabel = (value: string) => ({ pending: "待处理", ignored: "已忽略", processed: "已处理" }[value] || value)
-const bytes = (n = 0) => { if (!n) return "0 B"; const units = ["B", "KB", "MB", "GB", "TB"]; const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1); return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}` }
 const candidateFileIds = (items: Pick<Item, "fileId" | "isRecommended" | "action" | "exists">[]) => new Set(items.filter((x) => !x.isRecommended && x.exists && x.action === "cleanup_candidate").map((x) => x.fileId))
 const isTextAnalysis = (type: string) => ["similar_text", "text_contained", "text_name"].includes(type)
 // Must stay within the server's max (500); the list is paged, never truncated
@@ -27,8 +29,25 @@ function useTheme() {
   return { preference, resolved, setPreference }
 }
 
-function useAppEvents(projectId: string | null, onScan: (event: ScanEvent) => void, onRefresh: () => void) {
-  React.useEffect(() => { const unsub: (() => void)[] = []; const rt = runtime(); if (!rt?.EventsOn) return; const scoped = (name: string, cb: (payload: any) => void) => unsub.push(rt.EventsOn!(name, cb)); scoped("scan:progress", (payload) => { if (!projectId || payload?.projectId === projectId) onScan(payload) }); scoped("scan:finished", (payload) => { if (!projectId || payload?.projectId === projectId) onRefresh() }); scoped("scan:canceled", (payload) => { if (!projectId || payload?.projectId === projectId) onRefresh() }); scoped("scan:error", (payload) => { if (!projectId || payload?.projectId === projectId) onRefresh() }); scoped("files:deleted", onRefresh); return () => unsub.forEach((fn) => fn()) }, [projectId, onScan, onRefresh])
+function useAppEvents(projectId: string | null, showingProjects: boolean, onScan: (event: ScanEvent) => void, onRefresh: () => void) {
+  React.useEffect(() => {
+    const rt = runtime()
+    if (!rt?.EventsOn) return
+    // Progress belongs to the selected project. The overview summarizes every project.
+    const refreshSummary = (payload: { projectId?: string }) => {
+      if (showingProjects || !projectId || payload?.projectId === projectId) onRefresh()
+    }
+    const unsub = [
+      rt.EventsOn("scan:progress", (event: ScanEvent) => {
+        if (!projectId || event?.projectId === projectId) onScan(event)
+      }),
+      rt.EventsOn("scan:finished", refreshSummary),
+      rt.EventsOn("scan:canceled", refreshSummary),
+      rt.EventsOn("scan:error", refreshSummary),
+      rt.EventsOn("files:deleted", onRefresh),
+    ]
+    return () => unsub.forEach(fn => fn())
+  }, [projectId, showingProjects, onScan, onRefresh])
 }
 
 function ConfirmDialog({ open, title, body, danger = false, checkbox, confirmLabel = "确认", retryLabel, onRetry, onConfirm, onClose }: { open: boolean; title: string; body: React.ReactNode; danger?: boolean; checkbox?: string; confirmLabel?: string; retryLabel?: string; onRetry?: () => void; onConfirm: () => void; onClose: () => void }) {
@@ -54,17 +73,8 @@ function DeleteOutcome({ result }: { result: DeleteResult }) {
   </div>
 }
 
-function Shell({ view, setView, projects, current, setCurrent, info, settings, theme, children }: { view: View; setView: (v: View) => void; projects: Project[]; current: string | null; setCurrent: (id: string) => void; info: AppInfo | null; settings: AppSettings | null; theme: ReturnType<typeof useTheme>; children: React.ReactNode }) {
-  const nav: [View, string, React.ReactNode][] = [["projects", "项目列表", <FolderOpen key="p" />], ["config", "扫描配置", <Settings key="c" />], ["progress", "扫描进度", <Zap key="g" />], ["results", "重复结果", <Search key="r" />], ["settings", "全局设置", <Settings key="s" />]]
-  const themeLabel = theme.preference === "system" ? "跟随系统" : theme.preference === "dark" ? "暗色模式" : "亮色模式"
-  const ThemeIcon = theme.preference === "light" ? Sun : theme.preference === "dark" ? Moon : Monitor
-  return <div className="flex h-screen min-w-0 bg-background text-foreground"><aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface md:flex"><div className="border-b border-border p-4"><div className="text-base font-semibold">文件去重助手</div><Badge variant="neutral" className="mt-2">本地离线引擎</Badge></div><div className="p-3"><label className="mb-1 block text-xs text-faint">当前项目</label><select className="control-h w-full rounded-control border border-border-strong bg-surface px-2 text-sm" value={current || ""} onChange={(e) => setCurrent(e.target.value)}><option value="">未选择项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div><nav className="flex-1 space-y-1 p-3">{nav.map(([id, label, icon]) => <button key={id} onClick={() => setView(id)} className={`flex h-9 w-full items-center gap-2 rounded-control px-3 text-left text-sm ${view === id ? "bg-primary-soft font-medium text-primary" : "text-muted hover:bg-surface-2 hover:text-foreground"}`}>{icon}{label}{id === "results" && current && <span className="ml-auto text-xs">{projects.find((p) => p.id === current)?.lastSummary?.pendingGroups || ""}</span>}</button>)}</nav><div className="space-y-1 border-t border-border p-3 text-xs text-muted"><div className="flex justify-between"><span>当前版本</span><span>{info?.version || "加载中…"}</span></div><div className="flex justify-between"><span>FFmpeg</span><span>{info ? info.ffmpeg ? "已就绪" : "未安装" : "—"}</span></div><div className="flex justify-between"><span>删除策略</span><span>{settings?.defaultDeleteMode === "permanent" ? "永久删除" : "回收站"}</span></div></div></aside><main className="min-w-0 flex-1 overflow-auto"><header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-border bg-surface/95 px-5 backdrop-blur"><div className="flex items-center gap-2 text-sm font-medium md:hidden">文件去重助手</div><div className="ml-auto flex items-center gap-2"><Button variant="secondary" size="icon" aria-label={themeLabel} title={`${themeLabel}（点击切换）`} onClick={() => theme.setPreference(theme.preference === "light" ? "dark" : theme.preference === "dark" ? "system" : "light")} className="flex items-center justify-center"><ThemeIcon className="w-4 h-4" /></Button><span className="hidden text-xs text-muted sm:inline">{theme.preference === "system" ? "跟随系统" : theme.preference === "dark" ? "深色" : "浅色"}</span></div></header><div className="mx-auto max-w-[1280px] p-5 lg:p-8">{children}</div></main></div>
-}
-
 function PageHeader({ title, sub, actions }: { title: string; sub?: string; actions?: React.ReactNode }) { return <div className="mb-5 flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">{title}</h1>{sub && <p className="mt-1 text-sm text-muted">{sub}</p>}</div><div className="flex flex-wrap gap-2">{actions}</div></div> }
 function Empty({ title, body, action }: { title: string; body: string; action?: React.ReactNode }) { return <Card className="flex min-h-64 flex-col items-center justify-center p-8 text-center"><div className="mb-3 flex size-12 items-center justify-center rounded-card bg-surface-2 text-primary"><FolderOpen /></div><h2 className="text-lg font-semibold">{title}</h2><p className="mt-1 max-w-md text-sm text-muted">{body}</p>{action && <div className="mt-5">{action}</div>}</Card> }
-
-function Projects({ projects, onNew, onDelete, onOpen }: { projects: Project[]; onNew: () => void; onDelete: (p: Project) => void; onOpen: (p: Project) => void }) { return <><PageHeader title="项目列表" sub="管理本机文件去重项目，所有删除均需人工确认。" actions={<Button onClick={onNew}><Plus />新建项目</Button>} />{!projects.length ? <Empty title="还没有项目" body="创建项目后添加扫描目录，开始使用 SHA-256、pHash 和 FFmpeg 抽帧检测重复媒体。" action={<Button size="lg" onClick={onNew}><Plus />创建第一个项目</Button>} /> : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{projects.map((p) => <Card key={p.id} className="flex flex-col gap-4"><div><div className="flex items-start justify-between gap-2"><h2 className="text-base font-semibold">{p.name}</h2><Badge variant={p.scanning ? "info" : "neutral"}>{p.scanning ? "扫描中" : "就绪"}</Badge></div><p className="mt-1 text-xs text-muted">{p.paths.length} 个扫描目录 · {p.lastSummary?.groups || 0} 组重复</p></div><div className="rounded-card bg-surface-2 p-3 text-xs text-muted">{p.paths.length ? p.paths.slice(0, 3).map((path) => <div key={path} className="truncate font-mono">{path}</div>) : "尚未配置目录"}</div><div className="mt-auto flex gap-2"><Button className="flex-1" onClick={() => onOpen(p)}>打开项目</Button><Button variant="danger" size="icon" aria-label="删除项目" onClick={() => onDelete(p)}><Trash2 /></Button></div></Card>)}</div>}</> }
 
 function Config({ project, appInfo, onSave, onStart, onSelect }: { project: Project | null; appInfo: AppInfo | null; onSave: (patch: Record<string, unknown>) => Promise<void>; onStart: (form: Record<string, unknown>) => Promise<void>; onSelect: () => Promise<void> }) { const [form, setForm] = React.useState<Record<string, any>>({}); React.useEffect(() => { if (project) setForm({ ...project }) }, [project]); if (!project) return <><PageHeader title="扫描配置" sub="请先选择项目" /><Empty title="尚未选择项目" body="从项目列表创建或打开一个项目。" /></>; const set = (key: string, value: any) => setForm((x) => ({ ...x, [key]: value })); return <><PageHeader title="扫描配置" sub={`${project.name} · 配置扫描目录与算法参数`} actions={<><Button variant="secondary" onClick={() => void onSave(form)}>保存配置</Button><Button onClick={() => void onStart(form)}><Zap />开始扫描</Button></>} /><Card className="max-w-3xl space-y-5"><div><Label>项目名称</Label><Input className="mt-1" value={form.name || ""} onChange={(e) => set("name", e.target.value)} /></div><div><Label>扫描目录</Label><div className="mt-1 space-y-2">{(form.paths || []).map((path: string, i: number) => <div key={`${path}-${i}`} className="flex gap-2"><Input value={path} onChange={(e) => set("paths", form.paths.map((x: string, j: number) => j === i ? e.target.value : x))} /><Button variant="danger" size="icon-sm" aria-label="移除目录" onClick={() => set("paths", form.paths.filter((_: string, j: number) => j !== i))}><X /></Button></div>)}</div><Button className="mt-2" variant="secondary" size="sm" onClick={onSelect}><FolderOpen />选择目录</Button></div><Field label="相似度阈值（pHash / 视频帧）" value={form.threshold} onChange={(v) => set("threshold", Number(v))} step="0.01" min="0.5" max="0.99" /><Toggle label="启用图片 pHash（HEIC/HEIF 仅精确）" checked={form.includeImages} onChange={(v) => set("includeImages", v)} /><Toggle label="启用视频去重" checked={form.includeVideos} onChange={(v) => set("includeVideos", v)} /><div><Label>视频比对方式</Label><select className="control-h mt-1 w-full rounded-control border border-border-strong bg-surface px-2 text-sm" value={form.videoCompareMode || "simple"} onChange={(e) => set("videoCompareMode", e.target.value)}><option value="precise">精细：抽帧 pHash，能识别重编码与裁剪版本</option><option value="simple">简易：仅内容指纹，跳过抽帧，速度最快</option></select><p className="mt-1 text-xs text-muted">{form.videoCompareMode === "simple" ? "按文件内容采样判重，跳过抽帧。采样范围外的差异可能漏检，可在全局设置中开启完整文件校验。" : "每个视频抽取多帧比对，每个视频需多次随机读取，大库在机械盘上较慢。"}</p></div><Toggle label="启用 TXT 正文相似度" checked={form.includeTexts} onChange={(v) => set("includeTexts", v)} /><div className="grid gap-4 sm:grid-cols-2"><Field label="视频抽帧数" value={form.frameCount} onChange={(v) => set("frameCount", Number(v))} min="3" max="32" disabled={form.videoCompareMode === "simple"} /><Field label="图片/哈希并发" value={form.workers} onChange={(v) => set("workers", Number(v))} min="1" max="16" /><Field label="视频并发" value={form.videoWorkers} onChange={(v) => set("videoWorkers", Number(v))} min="1" max="8" /><Field label="TXT 并发" value={form.textWorkers} onChange={(v) => set("textWorkers", Number(v))} min="1" max="16" /></div><Toggle label="递归子目录" checked={form.recursive} onChange={(v) => set("recursive", v)} />{form.videoCompareMode !== "simple" && !appInfo?.ffmpeg && <p className="rounded-card bg-warning-soft p-3 text-sm text-warning">未检测到 FFmpeg / ffprobe，视频阶段将跳过。</p>}</Card></> }
 function Field({ label, value, onChange, ...props }: { label: string; value: any; onChange: (v: string) => void; [key: string]: any }) { return <div><Label>{label}</Label><Input className="mt-1" type="number" value={value ?? ""} onChange={(e) => onChange(e.target.value)} {...props} /></div> }
@@ -165,7 +175,13 @@ function Member({ item, analysis, selected, onSelect, onRecommend, onOpenFile }:
 function SettingsView({ settings, info, onSave, onUpdate }: { settings: AppSettings | null; info: AppInfo | null; onSave: (s: AppSettings) => Promise<void>; onUpdate: () => Promise<void> }) { const [form, setForm] = React.useState<AppSettings | null>(settings); React.useEffect(() => setForm(settings), [settings]); if (!form) return null; const set = (key: keyof AppSettings, value: any) => setForm((s) => s ? ({ ...s, [key]: value }) : s); return <><PageHeader title="全局设置" sub="默认扫描参数与删除策略。永久删除默认关闭。" actions={<Button onClick={() => void onSave(form)}>保存设置</Button>} />{!form.ffmpegAvailable && <Notice tone="warning">未检测到 FFmpeg / ffprobe。视频近似与帧条预览不可用。</Notice>}<Card className="max-w-3xl space-y-5"><Field label="默认相似度阈值" value={form.defaultThreshold} onChange={(v) => set("defaultThreshold", Number(v))} step="0.01" min="0.5" max="0.99" /><Field label="默认视频抽帧数" value={form.defaultFrameCount} onChange={(v) => set("defaultFrameCount", Number(v))} min="1" max="32" /><div><Label>默认视频比对方式</Label><select className="control-h mt-1 w-full rounded-control border border-border-strong bg-surface px-2 text-sm" value={form.defaultVideoCompareMode || "simple"} onChange={(e) => set("defaultVideoCompareMode", e.target.value)}><option value="precise">精细（抽帧 pHash）</option><option value="simple">简易（内容指纹，跳过抽帧）</option></select></div><Toggle label="简易模式下用完整文件校验指纹（更准但更慢）" checked={form.defaultVerifySampledHash} onChange={(v) => set("defaultVerifySampledHash", v)} /><div className="grid gap-4 sm:grid-cols-3"><Field label="图片并发" value={form.defaultWorkers} onChange={(v) => set("defaultWorkers", Number(v))} min="1" max="16" /><Field label="视频并发" value={form.defaultVideoWorkers} onChange={(v) => set("defaultVideoWorkers", Number(v))} min="1" max="8" /><Field label="TXT 并发" value={form.defaultTextWorkers} onChange={(v) => set("defaultTextWorkers", Number(v))} min="1" max="16" /></div><Toggle label="默认启用视频" checked={form.defaultIncludeVideos} onChange={(v) => set("defaultIncludeVideos", v)} /><Toggle label="默认启用 TXT" checked={form.defaultIncludeTexts} onChange={(v) => set("defaultIncludeTexts", v)} /><Field label="默认 TXT 相似度" value={form.defaultTextThreshold} onChange={(v) => set("defaultTextThreshold", Number(v))} step="0.01" min="0.8" max="0.99" /><div><Label>默认删除模式</Label><select className="control-h mt-1 w-full rounded-control border border-border-strong bg-surface px-2 text-sm" value={form.defaultDeleteMode} onChange={(e) => set("defaultDeleteMode", e.target.value)}><option value="recycle">移入系统回收站（推荐）</option><option value="permanent">永久删除</option></select></div><Toggle label="允许永久删除（需额外确认）" checked={form.allowPermanentDelete} onChange={(v) => set("allowPermanentDelete", v)} /><div><Label>FFmpeg 路径</Label><Input className="mt-1" value={form.ffmpegPath} onChange={(e) => set("ffmpegPath", e.target.value)} /></div><div><Label>ffprobe 路径</Label><Input className="mt-1" value={form.ffprobePath} onChange={(e) => set("ffprobePath", e.target.value)} /></div></Card><Card className="mt-4 max-w-3xl"><h2 className="font-semibold">关于与更新</h2><p className="mt-2 text-sm text-muted">当前版本 {info?.version || "—"}。启动后自动检查更新，有可用版本会弹窗询问是否更新，也可手动检查。</p><Button className="mt-4" variant="secondary" onClick={() => void onUpdate()}>检查更新</Button></Card></> }
 
 export default function App() {
-  const theme = useTheme(); const [view, setView] = React.useState<View>("projects"); const [projects, setProjects] = React.useState<Project[]>([]); const [currentId, setCurrentId] = React.useState<string | null>(null); const [info, setInfo] = React.useState<AppInfo | null>(null); const [settings, setSettings] = React.useState<AppSettings | null>(null); const [event, setEvent] = React.useState<ScanEvent | null>(null); const [status, setStatus] = React.useState<ScanStatus | null>(null); const [scanErrors, setScanErrors] = React.useState<ScanError[]>([]); const [groups, setGroups] = React.useState<Group[]>([]); const [groupTotal, setGroupTotal] = React.useState(0); const [groupsLoading, setGroupsLoading] = React.useState(false); const [detail, setDetail] = React.useState<GroupDetail | null>(null); const [selected, setSelected] = React.useState(new Set<number>()); const [filter, setFilter] = React.useState({ status: "pending", groupType: "", search: "", sort: "confidence" }); const [confirm, setConfirm] = React.useState<{ title: string; body: React.ReactNode; danger?: boolean; checkbox?: string; confirmLabel?: string; retryLabel?: string; onRetry?: () => void; action: () => void } | null>(null); const [newOpen, setNewOpen] = React.useState(false); const [newName, setNewName] = React.useState(""); const [newPath, setNewPath] = React.useState(""); const current = projects.find((p) => p.id === currentId) || null
+  const theme = useTheme(); const [view, setView] = React.useState<View>("projects"); const [projects, setProjects] = React.useState<Project[]>([]); const [currentId, setCurrentId] = React.useState<string | null>(null); const [info, setInfo] = React.useState<AppInfo | null>(null); const [settings, setSettings] = React.useState<AppSettings | null>(null); const [event, setEvent] = React.useState<ScanEvent | null>(null); const [status, setStatus] = React.useState<ScanStatus | null>(null); const [scanErrors, setScanErrors] = React.useState<ScanError[]>([]); const [groups, setGroups] = React.useState<Group[]>([]); const [groupTotal, setGroupTotal] = React.useState(0); const [groupsLoading, setGroupsLoading] = React.useState(false); const [detail, setDetail] = React.useState<GroupDetail | null>(null); const [selected, setSelected] = React.useState(new Set<number>()); const [filter, setFilter] = React.useState({ status: "pending", groupType: "", search: "", sort: "confidence" }); const [confirm, setConfirm] = React.useState<{ title: string; body: React.ReactNode; danger?: boolean; checkbox?: string; confirmLabel?: string; retryLabel?: string; onRetry?: () => void; action: () => void } | null>(null)
+  const [newOpen, setNewOpen] = React.useState(false)
+  const [newName, setNewName] = React.useState("")
+  const [newPath, setNewPath] = React.useState("")
+  const [pickingDirectory, setPickingDirectory] = React.useState(false)
+  const [directoryError, setDirectoryError] = React.useState("")
+  const current = projects.find((p) => p.id === currentId) || null
   // Project identity and request generations. A response may only be applied
   // while the project it was requested for is still the current one; the counter
   // additionally drops out-of-order answers for the same project (typing in the
@@ -230,8 +246,12 @@ export default function App() {
   React.useEffect(() => { if (view !== "progress" || !currentId) return; if (status?.running) { setScanErrors([]); return } let active = true; void api.ListScanErrors(currentId).then((list) => { if (active) setScanErrors(list) }).catch(() => { if (active) setScanErrors([]) }); return () => { active = false } }, [view, currentId, status?.running, status?.startedAt, status?.finishedAt])
   // Stable identity: an inline lambda here re-subscribed every event on every
   // render, because it changes identity on each pass.
-  const refreshFromEvent = React.useCallback(() => { void refresh().catch((error) => console.error("刷新项目失败", error)) }, [refresh])
-  useAppEvents(currentId, setEvent, refreshFromEvent)
+  const refreshProjects = React.useCallback(() => { void refresh().catch((error) => console.error("刷新项目失败", error)) }, [refresh])
+  useAppEvents(currentId, view === "projects", setEvent, refreshProjects)
+  function navigate(next: View) {
+    if (next === "projects" && view !== next) refreshProjects()
+    setView(next)
+  }
   const saveProject = async (patch: Record<string, unknown>) => { if (!currentId) return; await api.UpdateProject(currentId, patch); await refresh() }
   const start = async () => { if (!currentId) return; setScanErrors([]); await api.StartScan(currentId); setView("progress") }
   const saveAndStart = async (form: Record<string, unknown>) => { await saveProject(form); await start() }
@@ -323,7 +343,65 @@ export default function App() {
       action: () => { void runDelete(projectId, permanent ? "permanent" : "recycle", groupIds, [], async () => { await refresh(); await refreshGroups({ keepPlace: true }); setView("results") }) },
     })
   }
-  const newProject = () => { setNewName(""); setNewPath(""); setNewOpen(true) }
+  const newProject = () => {
+    setNewName("")
+    setNewPath("")
+    setDirectoryError("")
+    setNewOpen(true)
+  }
+  const chooseDirectory = async () => {
+    setDirectoryError("")
+    setPickingDirectory(true)
+    try {
+      const path = await api.SelectDirectory()
+      // A canceled native dialog returns an empty string. Keep the typed path.
+      if (path) setNewPath(path)
+    } catch (error) {
+      setDirectoryError(message(error))
+    } finally {
+      setPickingDirectory(false)
+    }
+  }
   const createProject = async () => { if (!newName.trim() || !newPath.trim()) return; const p = await api.CreateProject({ name: newName.trim(), paths: [newPath.trim()], recursive: true, includeImages: true, includeVideos: true, includeTexts: false }); setNewOpen(false); setProject(p.id); await refresh(); setView("config") }
-  return <Shell view={view} setView={setView} projects={projects} current={currentId} setCurrent={(id) => { setProject(id); setView("config") }} info={info} settings={settings} theme={theme}>{view === "projects" && <Projects projects={projects} onNew={newProject} onDelete={(p) => setConfirm({ title: "删除项目？", body: `项目「${p.name}」的本地配置和缓存将被删除。`, danger: true, action: () => void api.DeleteProject(p.id).then(() => { setConfirm(null); setProject(null); void refresh() }) })} onOpen={(p) => { setProject(p.id); setView("config") }} />}{view === "config" && <Config project={current} appInfo={info} onSave={saveProject} onStart={saveAndStart} onSelect={async () => { const path = await api.SelectDirectory(); if (path && current) await saveProject({ paths: [...current.paths, path] }) }} />}{view === "progress" && <ProgressView project={current} status={status} event={event} errors={scanErrors} onStart={start} onCancel={async () => { if (currentId) await api.CancelScan(currentId) }} onResults={() => setView("results")} />}{view === "results" && <Results project={current} groups={groups} total={groupTotal} loadingMore={groupsLoading} onLoadMore={loadMoreGroups} filter={filter} setFilter={setFilter} onOpen={openGroup} onIgnore={async (ids) => { if (!currentId) return; try { for (const id of ids) await api.SetGroupStatus(currentId, id, "ignored"); await Promise.all([refresh(), refreshGroups({ keepPlace: true })]) } catch (error) { setConfirm({ title: "忽略失败", body: message(error), action: () => setConfirm(null) }) } }} onBulkDelete={bulkDeleteCandidates} onExport={() => currentId && void api.ExportReport(currentId, "json", filter.status).catch((e) => setConfirm({ title: "导出失败", body: message(e), action: () => setConfirm(null) }))} onRescan={start} />}{view === "group" && <GroupView detail={detail} selected={selected} setSelected={setSelected} deleteLabel={deleteLabel} onBack={() => setView("results")} onStatus={async (s) => { if (currentId && detail) { await api.SetGroupStatus(currentId, detail.groupId, s); setDetail({ ...detail, status: s }); void refresh() } }} onDelete={deleteSelected} onRecommend={async (id) => { if (currentId && detail) { await api.SetRecommended(currentId, detail.groupId, id); void refresh(); const d = await api.GetGroup(currentId, detail.groupId); setDetail(d); setSelected(candidateFileIds(d.items)) } }} onOpenFile={(action, path) => api[action === "open" ? "OpenPath" : action === "reveal" ? "RevealInFolder" : "CopyToClipboard"](path).catch((e) => setConfirm({ title: "操作失败", body: message(e), action: () => setConfirm(null) }))} />}{view === "settings" && <SettingsView settings={settings} info={info} onSave={async (s) => { await api.SaveSettings(s); setSettings(s) }} onUpdate={async () => { await (window as any).checkForUpdates?.() }} />}<Dialog open={newOpen} onOpenChange={setNewOpen}><DialogContent><DialogHeader><DialogTitle>新建项目</DialogTitle><DialogDescription>项目是一组扫描目录和去重参数的本地任务容器。</DialogDescription></DialogHeader><div className="space-y-4"><div><Label>项目名称</Label><Input className="mt-1" value={newName} onChange={(e) => setNewName(e.target.value)} /></div><div><Label>扫描目录</Label><Input className="mt-1" value={newPath} onChange={(e) => setNewPath(e.target.value)} /></div></div><DialogFooter><Button variant="secondary" onClick={() => setNewOpen(false)}>取消</Button><Button onClick={() => void createProject()} disabled={!newName.trim() || !newPath.trim()}>创建</Button></DialogFooter></DialogContent></Dialog><ConfirmDialog open={Boolean(confirm)} title={confirm?.title || ""} body={confirm?.body || ""} danger={confirm?.danger} checkbox={confirm?.checkbox} confirmLabel={confirm?.confirmLabel} retryLabel={confirm?.retryLabel} onRetry={confirm?.onRetry} onClose={() => setConfirm(null)} onConfirm={() => { void Promise.resolve().then(() => confirm?.action()).catch((e) => setConfirm({ title: "操作失败", body: message(e), action: () => setConfirm(null) })) }} /></Shell>
+  return <Shell view={view} setView={navigate} projects={projects} current={currentId} setCurrent={(id) => { setProject(id); setView("config") }} info={info} settings={settings} theme={theme}>
+    {view === "projects" && <Projects projects={projects} onNew={newProject} onDelete={(p) => setConfirm({ title: "删除项目？", body: `项目「${p.name}」的本地配置和缓存将被删除。`, danger: true, action: () => void api.DeleteProject(p.id).then(() => { setConfirm(null); setProject(null); void refresh() }) })} onOpen={(p) => { setProject(p.id); setView("config") }} />}
+    {view === "config" && <Config project={current} appInfo={info} onSave={saveProject} onStart={saveAndStart} onSelect={async () => { const path = await api.SelectDirectory(); if (path && current) await saveProject({ paths: [...current.paths, path] }) }} />}
+    {view === "progress" && <ProgressView project={current} status={status} event={event} errors={scanErrors} onStart={start} onCancel={async () => { if (currentId) await api.CancelScan(currentId) }} onResults={() => setView("results")} />}
+    {view === "results" && <Results project={current} groups={groups} total={groupTotal} loadingMore={groupsLoading} onLoadMore={loadMoreGroups} filter={filter} setFilter={setFilter} onOpen={openGroup} onIgnore={async (ids) => { if (!currentId) return; try { for (const id of ids) await api.SetGroupStatus(currentId, id, "ignored"); await Promise.all([refresh(), refreshGroups({ keepPlace: true })]) } catch (error) { setConfirm({ title: "忽略失败", body: message(error), action: () => setConfirm(null) }) } }} onBulkDelete={bulkDeleteCandidates} onExport={() => currentId && void api.ExportReport(currentId, "json", filter.status).catch((e) => setConfirm({ title: "导出失败", body: message(e), action: () => setConfirm(null) }))} onRescan={start} />}
+    {view === "group" && <GroupView detail={detail} selected={selected} setSelected={setSelected} deleteLabel={deleteLabel} onBack={() => setView("results")} onStatus={async (s) => { if (currentId && detail) { await api.SetGroupStatus(currentId, detail.groupId, s); setDetail({ ...detail, status: s }); void refresh() } }} onDelete={deleteSelected} onRecommend={async (id) => { if (currentId && detail) { await api.SetRecommended(currentId, detail.groupId, id); void refresh(); const d = await api.GetGroup(currentId, detail.groupId); setDetail(d); setSelected(candidateFileIds(d.items)) } }} onOpenFile={(action, path) => api[action === "open" ? "OpenPath" : action === "reveal" ? "RevealInFolder" : "CopyToClipboard"](path).catch((e) => setConfirm({ title: "操作失败", body: message(e), action: () => setConfirm(null) }))} />}
+    {view === "settings" && <SettingsView settings={settings} info={info} onSave={async (s) => { await api.SaveSettings(s); setSettings(s) }} onUpdate={async () => { await (window as any).checkForUpdates?.() }} />}
+    <Dialog open={newOpen} onOpenChange={open => { if (!pickingDirectory) setNewOpen(open) }}>
+      <DialogContent className="max-w-[500px]">
+        <DialogHeader>
+          <DialogTitle>新建项目</DialogTitle>
+          <DialogDescription>先添加一个扫描目录，创建后可以继续添加目录。</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div>
+            <Label htmlFor="project-name">项目名称</Label>
+            <Input id="project-name" className="mt-1.5" placeholder="为这个项目取个名字" value={newName} onChange={(e) => setNewName(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="project-path">扫描目录</Label>
+            <div className="mt-1.5 flex items-center gap-2">
+              <Input id="project-path" className="min-w-0 flex-1" placeholder="输入或粘贴目录路径"
+                value={newPath} readOnly={pickingDirectory} title={newPath}
+                onChange={e => { setNewPath(e.target.value); setDirectoryError("") }} />
+              <Button type="button" variant="secondary" className="shrink-0" disabled={pickingDirectory}
+                onClick={() => void chooseDirectory()}>
+                {pickingDirectory ? <Loader2 className="motion-safe:animate-spin" /> : <FolderOpen />}
+                选择目录
+              </Button>
+            </div>
+            {directoryError && <p role="alert" className="mt-2 break-words text-xs text-danger">{directoryError}</p>}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="secondary" disabled={pickingDirectory} onClick={() => setNewOpen(false)}>取消</Button>
+          <Button onClick={() => void createProject()} disabled={pickingDirectory || !newName.trim() || !newPath.trim()}>创建</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <ConfirmDialog open={Boolean(confirm)} title={confirm?.title || ""} body={confirm?.body || ""} danger={confirm?.danger} checkbox={confirm?.checkbox} confirmLabel={confirm?.confirmLabel} retryLabel={confirm?.retryLabel} onRetry={confirm?.onRetry} onClose={() => setConfirm(null)} onConfirm={() => { void Promise.resolve().then(() => confirm?.action()).catch((e) => setConfirm({ title: "操作失败", body: message(e), action: () => setConfirm(null) })) }} />
+  </Shell>
 }
