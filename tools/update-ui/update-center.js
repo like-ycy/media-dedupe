@@ -266,7 +266,18 @@
   <div id="toast" role="status"></div>`;
 
   const $ = selector => root.querySelector(selector);
-  const api = () => window.go?.updatecore?.Service;
+  // Wails v3：更新服务名按 Go 模块路径生成，由页面 meta 声明；运行时通过内置的
+  // /wails/runtime.js 加载，共享脚本不再依赖各项目的 bindings 或 v2 兼容全局。
+  const serviceName = document.querySelector('meta[name="wails-update-service"]')?.content?.trim() || '';
+  let runtimePromise = null;
+  const runtime = () => runtimePromise || (runtimePromise = import('/wails/runtime.js'));
+  const call = (method, ...args) => runtime().then(rt => rt.Call.ByName(`${serviceName}.${method}`, ...args));
+  const service = serviceName ? new Proxy({}, {
+    get: (_target, method) => typeof method === 'string' ? (...args) => call(method, ...args) : undefined,
+  }) : null;
+  const api = () => service;
+  const openURL = url => runtime().then(rt => rt.Browser.OpenURL(url)).catch(() => {});
+  const showWindow = () => runtime().then(rt => rt.Window.Show()).catch(() => {});
   const dialog = $('dialog');
   const labels = {
     available: '可更新', downloading: '正在下载', ready: '已就绪', waiting: '等待任务结束',
@@ -334,7 +345,7 @@
     const page = find('.page');
     page.title = '打开' + item.label + '的 GitHub 发布页';
     let releaseURL = '';
-    page.onclick = () => { if (releaseURL) window.runtime?.BrowserOpenURL(releaseURL); };
+    page.onclick = () => { if (releaseURL) void openURL(releaseURL); };
     const bar = find('progress');
     bar.setAttribute('aria-label', item.label + '下载进度');
     const status = find('.status');
@@ -560,7 +571,7 @@
   async function refresh() {
     if (!api()) return;
     try {
-      if (await api().ConfirmReady()) window.runtime?.WindowShow?.();
+      if (await api().ConfirmReady()) void showWindow();
     } catch { /* retry startup confirmation on the next refresh */ }
     try {
       state = await api().GetState();
