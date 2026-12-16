@@ -93,8 +93,8 @@ jobs:
         run: |
           # CLI 版本固定到 go.mod 里那一版：用 @latest 时，CLI 与库的漂移只会
           # 在发版当天以「本地能编、这里编不出」的形式暴露。
-          version="$(cd go && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
-          go install "github.com/wailsapp/wails/v2/cmd/wails@${version}"
+          version="$(cd go && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${version}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Verify shared update core

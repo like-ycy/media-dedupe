@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Check, ChevronLeft, FolderOpen, Loader2, RefreshCw, Trash2, Upload, X, Zap } from "lucide-react"
-import { api, runtime, type AppInfo, type DeleteResult, type Group, type GroupDetail, type Item, type Project, type ScanEvent, type ScanError, type ScanStatus, type Settings as AppSettings, type ThemePreference, type View } from "./api"
+import { api, onEvent, type AppInfo, type DeleteResult, type Group, type GroupDetail, type Item, type Project, type ScanEvent, type ScanError, type ScanStatus, type Settings as AppSettings, type ThemePreference, type View } from "./api"
 import { Badge, Button, Card, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Progress, Switch } from "xwang-ui"
 import Shell from "./components/Shell"
 import Projects from "./pages/Projects"
@@ -31,20 +31,18 @@ function useTheme() {
 
 function useAppEvents(projectId: string | null, showingProjects: boolean, onScan: (event: ScanEvent) => void, onRefresh: () => void) {
   React.useEffect(() => {
-    const rt = runtime()
-    if (!rt?.EventsOn) return
     // Progress belongs to the selected project. The overview summarizes every project.
     const refreshSummary = (payload: { projectId?: string }) => {
       if (showingProjects || !projectId || payload?.projectId === projectId) onRefresh()
     }
     const unsub = [
-      rt.EventsOn("scan:progress", (event: ScanEvent) => {
+      onEvent<ScanEvent>("scan:progress", (event) => {
         if (!projectId || event?.projectId === projectId) onScan(event)
       }),
-      rt.EventsOn("scan:finished", refreshSummary),
-      rt.EventsOn("scan:canceled", refreshSummary),
-      rt.EventsOn("scan:error", refreshSummary),
-      rt.EventsOn("files:deleted", onRefresh),
+      onEvent<{ projectId?: string }>("scan:finished", refreshSummary),
+      onEvent<{ projectId?: string }>("scan:canceled", refreshSummary),
+      onEvent<{ projectId?: string }>("scan:error", refreshSummary),
+      onEvent("files:deleted", () => onRefresh()),
     ]
     return () => unsub.forEach(fn => fn())
   }, [projectId, showingProjects, onScan, onRefresh])

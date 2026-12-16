@@ -1,15 +1,17 @@
 {
 	"fixed": {
-		"file_version": "{{.Info.ProductVersion}}"
+		"file_version": "0.10.0",
+		"product_version": "0.10.0"
 	},
 	"info": {
-		"0000": {
-			"ProductVersion": "{{.Info.ProductVersion}}",
-			"CompanyName": "{{.Info.CompanyName}}",
+		"0409": {
+			"FileVersion": "0.10.0",
+			"ProductVersion": "0.10.0",
+			"CompanyName": "media-dedupe",
 			"FileDescription": "文件去重助手",
-			"LegalCopyright": "{{.Info.Copyright}}",
+			"LegalCopyright": "",
 			"ProductName": "文件去重助手",
-			"Comments": "{{.Info.Comments}}"
+			"Comments": ""
 		}
 	}
 }

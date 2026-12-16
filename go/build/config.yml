@@ -1,0 +1,42 @@
+version: '3'
+
+# This file contains the configuration for this project.
+# info.version is refreshed by tools/build.sh to match the released version.
+# The platform plist / Windows resource files are generated from these values;
+# keep them in sync when changing product metadata.
+
+info:
+  companyName: "media-dedupe"
+  productName: "文件去重助手"
+  productIdentifier: "com.wails.media-dedupe"
+  description: "本机离线文件去重工具"
+  copyright: ""
+  comments: ""
+  version: "0.10.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend
+      - build/bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+    git_ignore: true
+  executes:
+    - cmd: wails3 build DEV=true
+      type: blocking
+    - cmd: wails3 task common:dev:frontend
+      type: background
+    - cmd: wails3 task run
+      type: primary
+      exit_policy: shutdown

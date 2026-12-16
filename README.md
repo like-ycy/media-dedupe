@@ -10,14 +10,14 @@
 
 产品只构建桌面 App，不再发布 CLI 工具（仓库中仍保留 `go/cmd/media-dedupe` 与 `go/internal/cli` 便于本地调试）。
 
-依赖：Go 1.27+（见 `go/go.mod`）、Node 22+、Wails CLI。视频能力需要系统安装 `ffmpeg` / `ffprobe`。
+依赖：Go 1.27+（见 `go/go.mod`）、Node 22+、Wails v3.1.0 CLI（`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。视频能力需要系统安装 `ffmpeg` / `ffprobe`。macOS 最低支持 12.0。
 
 ### 本机构建
 
 所有构建入口都在 `tools/`，CI 调的也是这两个脚本 —— 本地能复现的东西才允许只在 CI 跑一次。
 
 ```bash
-tools/build.sh                 # 标准构建：wails build → 组装 dist → 归档
+tools/build.sh                 # 标准构建：wails3 task package → 组装 dist → 归档
 tools/build.sh --package-only  # 只组装与归档（复用已有 go/build/bin 产物）
 tools/build.sh -v 1.2.3        # 覆盖版本号（默认取 git tag，无 tag 用 0.0.0-dev）
 ```
@@ -26,30 +26,30 @@ tools/build.sh -v 1.2.3        # 覆盖版本号（默认取 git tag，无 tag �
 
 | 路径 | 内容 |
 |---|---|
-| `go/build/bin/media-dedupe.app` | wails 原生产物 |
+| `go/build/bin/media-dedupe.app` | wails3 原生产物 |
 | `dist/media-dedupe/` | 分发目录（运行时路径契约） |
 | `dist/release/media-dedupe_{ver}_darwin_{arch}.zip` | 发布归档，解压后就是 `media-dedupe.app` |
 | `dist/release/SHA256SUMS.txt` | 校验和 |
 
 版本号规则：
 
-- `tools/build.sh` 从 `go.mod` 所在的 Go 模块注入 `internal/version.Version`，同时写 `wails.json` 的 `productVersion`
+- `tools/build.sh` 从 `go.mod` 所在的 Go 模块注入 `internal/version.Version`，同时更新 `go/build/config.yml`、`go/build/darwin/Info.plist` 与 Windows 资源文件里的版本号
 - 本地无 tag 时为 `0.0.0-dev`；要模拟正式版用 `-v`
 - 正式发布由 Actions 在打 `v*` tag 后调用同一个脚本
 
 App 入口：
-- `go/main.go`（供 `wails build`）
+- `go/main.go`（供 `wails3 task package`）
 - `go/cmd/app/main.go`（同逻辑入口）
 
-前端源码位于 `go/frontend/src/`，使用 React + TypeScript + Tailwind CSS + shadcn/ui + Radix；构建产物输出到 `go/frontend/dist/`，由 `frontend` 包 embed。
+前端源码位于 `go/frontend/src/`，使用 React + TypeScript + Tailwind CSS + shadcn/ui + Radix；构建产物输出到 `go/frontend/dist/`，由 `frontend` 包 embed。Wails v3 的 TypeScript bindings 生成到 `go/frontend/wailsjs/`（不入库，由 `wails3 task` 自动生成）。
 
 ```bash
 cd go/frontend
 npm ci
-npm run build
+npm run build   # 首次需先在 go/ 下执行 wails3 generate bindings -ts -i -d frontend/wailsjs
 ```
 
-浏览器预览（不连接 Wails，仅用于界面检查）：`npm run dev:mock`。开发热重载：`cd go && wails dev`。
+浏览器预览（不连接 Wails，仅用于界面检查）：`npm run dev:mock`。开发热重载：`cd go && wails3 dev`（或 `wails3 task dev`）。
 
 ### 发布构建（GitHub Actions）
 

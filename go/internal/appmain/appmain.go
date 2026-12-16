@@ -1,17 +1,14 @@
 package appmain
 
 import (
-	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"media-dedupe/frontend"
 	"media-dedupe/internal/appapi"
@@ -48,37 +45,42 @@ func Run() {
 			log.Printf("media server stopped: %v", err)
 		}
 	}()
-	app.SetMediaBase(fmt.Sprintf("http://127.0.0.1:%d/media", port))
+	appapi.SetMediaBase(app, fmt.Sprintf("http://127.0.0.1:%d/media", port))
 
-	var appCtx context.Context
-	app.SetEmitter(func(event string, payload any) {
-		if appCtx == nil {
-			return
-		}
-		runtime.EventsEmit(appCtx, event, payload)
-	})
-
-	err = wails.Run(&options.App{
-		Title:     "文件去重助手",
-		Width:     1280,
-		Height:    860,
-		MinWidth:  980,
-		MinHeight: 640,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
+	desktop := application.New(application.Options{
+		Name:        "文件去重助手",
+		Description: "本机离线文件去重工具",
+		Services: []application.Service{
+			application.NewService(app),
+			application.NewService(app.Updates),
 		},
-		BackgroundColour: &options.RGBA{R: 241, G: 245, B: 249, A: 1},
-		OnStartup: func(ctx context.Context) {
-			appCtx = ctx
-			app.Startup(ctx)
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
 		},
-		Bind: []any{app, app.Updates},
-		OnShutdown: func(ctx context.Context) {
-			app.CleanupUpdater()
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		// v3 discards logs by default in production; keep degraded-path warnings visible.
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		OnShutdown: func() {
 			_ = srv.Close()
 		},
 	})
-	if err != nil {
+	appapi.SetEmitter(app, func(event string, payload any) {
+		desktop.Event.Emit(event, payload)
+	})
+
+	desktop.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "文件去重助手",
+		Width:            1280,
+		Height:           860,
+		MinWidth:         980,
+		MinHeight:        640,
+		URL:              "/",
+		BackgroundColour: application.NewRGB(241, 245, 249),
+	})
+
+	if err := desktop.Run(); err != nil {
 		log.Println(err)
 	}
 	_ = srv.Close()

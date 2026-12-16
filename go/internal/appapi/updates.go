@@ -4,7 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 
-	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"media-dedupe/internal/config"
 	"media-dedupe/internal/updatecore"
@@ -30,10 +30,17 @@ func (a *App) initUpdates() {
 			a.updateReserved = true
 			return func() { a.mu.Lock(); a.updateReserved = false; a.mu.Unlock() }, nil
 		},
-		Quit: func() { wr.Quit(a.ctx) },
+		Quit: func() {
+			if desktop := application.Get(); desktop != nil {
+				desktop.Quit()
+			}
+		},
 		Notify: func(title, message string) {
-			if a.ctx != nil {
-				_, _ = wr.MessageDialog(a.ctx, wr.MessageDialogOptions{Type: wr.WarningDialog, Title: title, Message: message})
+			if a.ctx == nil {
+				return
+			}
+			if desktop := application.Get(); desktop != nil {
+				desktop.Dialog.Warning().SetTitle(title).SetMessage(message).Show()
 			}
 		},
 	})

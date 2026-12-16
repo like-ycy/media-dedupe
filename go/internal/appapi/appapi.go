@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"media-dedupe/internal/cache"
 	"media-dedupe/internal/discovery"
@@ -255,7 +255,7 @@ func NewApp() *App {
 	return a
 }
 
-func (a *App) Startup(ctx context.Context) {
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	a.ctx = ctx
 	store, err := project.Open("")
 	if err != nil {
@@ -275,10 +275,13 @@ func (a *App) Startup(ctx context.Context) {
 		video.ConfigureTools("", "")
 	}
 	updatecore.Start(a.Updates)
+	return nil
 }
 
 // SetMediaBase configures absolute base URL for local media server.
-func (a *App) SetMediaBase(base string) {
+// It is a package helper rather than an App method so it is not exposed as a
+// frontend binding.
+func SetMediaBase(a *App, base string) {
 	if a.media == nil {
 		a.media = mediastore.New()
 	}
@@ -294,7 +297,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.media.Handler().ServeHTTP(w, r)
 }
 
-func (a *App) SetEmitter(fn func(event string, payload any)) {
+// SetEmitter configures the event sink. It is kept out of the App binding
+// surface because Wails v3 cannot export function-typed parameters.
+func SetEmitter(a *App, fn func(event string, payload any)) {
 	a.emit = fn
 }
 
@@ -460,7 +465,15 @@ func (a *App) SelectDirectory() (string, error) {
 	if a.ctx == nil {
 		return "", errors.New("应用尚未初始化")
 	}
-	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{Title: "选择扫描目录"})
+	desktop := application.Get()
+	if desktop == nil {
+		return "", errors.New("应用尚未初始化")
+	}
+	return desktop.Dialog.OpenFile().
+		SetTitle("选择扫描目录").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		PromptForSingleSelection()
 }
 
 func (a *App) CheckPaths(paths []string) []PathStatus {
@@ -674,8 +687,11 @@ func (a *App) emitEvent(name string, payload any) {
 // logWarning records a degraded path that did not fail the operation. It exists
 // so a swallowed error still leaves a trace in the app log instead of vanishing.
 func (a *App) logWarning(message string) {
-	if a.ctx != nil {
-		wailsruntime.LogWarning(a.ctx, message)
+	if a.ctx == nil {
+		return
+	}
+	if desktop := application.Get(); desktop != nil && desktop.Logger != nil {
+		desktop.Logger.Warn(message)
 	}
 }
 
@@ -1588,13 +1604,21 @@ func (a *App) ApplyUpdateAndRestart() error { return a.Updates.Apply([]string{"a
 
 // OpenURL 在系统默认浏览器中打开指定链接。
 func (a *App) OpenURL(targetURL string) {
-	if a.ctx != nil && targetURL != "" {
-		wailsruntime.BrowserOpenURL(a.ctx, targetURL)
+	if a.ctx == nil || targetURL == "" {
+		return
+	}
+	if desktop := application.Get(); desktop != nil {
+		if err := desktop.Browser.OpenURL(targetURL); err != nil {
+			a.logWarning("打开外部链接失败: " + err.Error())
+		}
 	}
 }
 
-// CleanupUpdater 在应用退出时取消下载并清理临时目录。
-func (a *App) CleanupUpdater() { updatecore.Close(a.Updates) }
+// ServiceShutdown cancels updater work and cleans temporary files on exit.
+func (a *App) ServiceShutdown() error {
+	updatecore.Close(a.Updates)
+	return nil
+}
 
 func (a *App) OpenPath(path string) error {
 	return ops.OpenPath(path)

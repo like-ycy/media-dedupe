@@ -1,3 +1,6 @@
+import { Events } from "@wailsio/runtime"
+import * as AppBindings from "../wailsjs/media-dedupe/internal/appapi/index.js"
+
 export type ThemePreference = "system" | "light" | "dark"
 export type View = "projects" | "config" | "progress" | "results" | "group" | "settings"
 
@@ -28,9 +31,9 @@ export interface AppAPI {
   CheckUpdate(): Promise<UpdateInfo>; GetPendingUpdate(): Promise<UpdateInfo | null>; DownloadUpdate(proxy: boolean): Promise<void>; CancelUpdateDownload(): Promise<void>; ApplyUpdateAndRestart(): Promise<void>; OpenURL(url: string): Promise<void>; OpenPath(path: string): Promise<void>; RevealInFolder(path: string): Promise<void>; CopyToClipboard(text: string): Promise<void>
 }
 
-type WailsWindow = Window & { go?: { appapi?: { App?: AppAPI } }; runtime?: { EventsOn: (name: string, cb: (payload: any) => void) => () => void } }
 export const mockMode = import.meta.env.DEV && import.meta.env.MODE === "mock"
-const native = () => (window as WailsWindow).go?.appapi?.App
+type NativeBindings = { [K in keyof AppAPI]: AppAPI[K] }
+const native = () => AppBindings.App as unknown as NativeBindings | undefined
 
 function mockApi(): AppAPI {
   const projects: Project[] = []
@@ -79,8 +82,14 @@ function mockApi(): AppAPI {
 export const api: AppAPI = mockMode ? mockApi() : new Proxy({} as AppAPI, {
   get: (_target, method: keyof AppAPI) => (...args: unknown[]) => {
     const value = native()
-    if (!value || typeof value[method] !== "function") return Promise.reject(new Error(`Wails API 未加载：${method}。请使用 wails dev，或运行 npm run dev:mock 预览。`))
+    if (!value || typeof value[method] !== "function") return Promise.reject(new Error(`Wails API 未加载：${method}。请使用 wails3 dev，或运行 npm run dev:mock 预览。`))
     return Reflect.apply(value[method], value, args)
   },
 })
-export const runtime = () => (window as WailsWindow).runtime
+
+// Wails v3 wraps event payloads in { name, data, sender }; the UI still works
+// with the bare payload, so unwrap event.data in one place.
+export function onEvent<T = unknown>(name: string, callback: (payload: T) => void): () => void {
+  if (mockMode) return () => {}
+  return Events.On(name, (event) => callback(event.data as T))
+}

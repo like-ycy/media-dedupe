@@ -43,7 +43,7 @@ func TestScanStatusContinuesAfterCorruptImages(t *testing.T) {
 	for run := 0; run < 2; run++ {
 		warnings := 0
 		sawHealthyStart := false
-		app.SetEmitter(func(name string, payload any) {
+		SetEmitter(app, func(name string, payload any) {
 			if name == "scan:error" {
 				t.Errorf("file failure aborted scan: %+v", payload)
 			}
